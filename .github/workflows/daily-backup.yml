@@ -32,7 +32,10 @@ jobs:
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null
           sudo apt-get install -y -qq postgresql-client-17 > /dev/null
           pip install boto3 --quiet
-          pg_dump --version
+          echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
+
+      - name: Confirmar que se usa el cliente 17 (un dump más nuevo no se restaura con el 17)
+        run: pg_dump --version | grep -q ' 17\.'
 
       - name: Exportar la base (una sola foto, sin datos en el log)
         env:
