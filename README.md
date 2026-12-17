@@ -24,52 +24,51 @@ puede disparar a mano:
 Secrets: `STAGING_URL` y `SALUD_TOKEN` (los mismos de la CI de la app) y `STAGING_KEEPALIVE_URL` = pooler en modo sesión (puerto 5432), usuario `bonuslife_keepalive.<ref>`,
 `?sslmode=require`. La contraseña vive en `.env.supabase` del dev (`BONUSLIFE_KEEPALIVE_PASSWORD_STAGING`).
 
-El backup diario a Backblaze de abajo se activa con la base productiva (P17-2); hasta entonces este repo sólo hace el
-keep-alive.
+## Backup diario (activo desde el 17/12/2026, P12-11)
 
-## Backup productivo (P17): qué va a hacer todos los días a las 00:00 de Argentina
+`.github/workflows/daily-backup.yml` corre todos los días a las 03:30 UTC (00:30 de Argentina, después del keep-alive)
+y se puede disparar a mano. Usa los scripts de `scripts/` (fuente versionada en `ops/bonuslife-backups/` de la app,
+con su test de integración contra `db-test`):
 
-1. Exporta la **estructura** del schema `public` (`schema.sql`, con `pg_dump --schema-only`) y **cada
-   tabla a CSV**.
-2. Sube todo a `B2_BUCKET_NAME/AAAA-MM-DD/`.
-3. Escribe el latido en `heartbeats` (y poda los de más de 30 días) para que Supabase no pause el proyecto.
+1. [scripts/export.sh](scripts/export.sh) abre una transacción `REPEATABLE READ, READ ONLY`, exporta su foto (`pg_export_snapshot`) y
+   desde esa misma foto saca `bonuslife.dump` (`pg_dump --format=custom`, para restaurar), `schema.sql`, un CSV por
+   tabla (para mirar en una planilla) y `counts.tsv` (filas por tabla).
+2. Sube todo a `B2_BUCKET_NAME/AAAA-MM-DD/` y comprueba que los archivos quedaron en el bucket.
+3. [scripts/verify-restore.sh](scripts/verify-restore.sh) restaura el dump en un Postgres 17 vacío del runner y compara las filas de cada tabla
+   con `counts.tsv`. Si algo no coincide, el workflow falla y nombra sólo las tablas.
 
-## Puesta en marcha
+El log nunca muestra datos ni cantidades de filas: sólo cuántas tablas y cuántos archivos.
 
-1. **Backblaze B2**: crear un bucket **Private** `bonuslife-backups`.
-   - Activar *Default Encryption* (SSE-B2, gratis).
-   - Crear una *Application Key* **restringida a ese bucket**, con permisos Read and Write y sin "List
-     All Bucket Names". Guardar `keyID` y `applicationKey` en el gestor de contraseñas: Backblaze los
-     muestra una sola vez. **Nunca guardarlos en archivos de texto.**
-2. **Retención** con *Lifecycle Settings* del bucket ("Keep only the last version" + borrar archivos
-   con más de N días), según el plan de mantenimiento vigente:
+**Credencial**: `SUPABASE_DB_URL` usa el rol `bonuslife_backup` (sólo `SELECT`, `BYPASSRLS` porque las tablas tienen
+RLS sin políticas; migración `0016_rol_backup`), nunca la credencial de la app ni la del dueño del schema. Pooler en
+modo sesión (puerto 5432), usuario `bonuslife_backup.<ref>`, `?sslmode=require`. La contraseña vive en `.env.supabase`
+del dev (`BONUSLIFE_BACKUP_PASSWORD_STAGING`) y se fija con
+`ROLE_PASSWORD=… scripts/db/role-login.sh bonuslife_backup`. Al salir a producción (P17-2) sólo cambia la base de
+origen.
 
-   | Plan | Retención |
-   |---|---|
-   | Sin plan | 7 días |
-   | Esencial | 30 días |
-   | Crecimiento | 90 días |
-   | Premium | 365 días |
+## Bucket de Backblaze B2
 
-3. **GitHub**: crear el repo público `bonuslife-backups` en la cuenta dedicada del proyecto, copiar
-   este README y `.github/workflows/daily-backup.yml`, y cargar los secrets:
+- Bucket **privado** `bonuslife-backups` en la cuenta de bonus.life, cifrado SSE-B2 (gratis), sin Object Lock.
+- *Application Key* **restringida a ese bucket** (lectura y escritura). B2 la muestra una sola vez y no se guarda en
+  ningún otro lado: si se pierde, se genera otra y se actualizan los secrets.
+- Retención con *Lifecycle Settings* según el plan de mantenimiento vigente (hoy 7 días: oculta a los 7 y borra al
+  día siguiente):
 
-   | Secret | Valor |
-   |---|---|
-   | `SUPABASE_DB_URL` | Connection string de Supabase (URI) |
-   | `B2_KEY_ID` | keyID de la Application Key |
-   | `B2_APP_KEY` | applicationKey |
-   | `B2_ENDPOINT` | Endpoint del bucket (`s3.<región>.backblazeb2.com`) |
-   | `B2_BUCKET_NAME` | `bonuslife-backups` |
+  | Plan | Retención |
+  |---|---|
+  | Sin plan | 7 días |
+  | Esencial | 30 días |
+  | Crecimiento | 90 días |
+  | Premium | 365 días |
 
-4. Correrlo a mano una vez (*Actions → Run workflow*) y verificar la carpeta del día en el bucket.
+Secrets del repo: `SUPABASE_DB_URL`, `B2_KEY_ID`, `B2_APP_KEY`, `B2_ENDPOINT` (`s3.<región>.backblazeb2.com`) y
+`B2_BUCKET_NAME`.
 
-## Restauración (probarla al menos una vez antes de producción)
+## Restaurar un backup
 
-1. Descargar la carpeta del día desde B2.
-2. Crear una base vacía y aplicar `schema.sql`.
-3. Importar los CSV respetando las claves foráneas: primero las tablas sin dependencias (users,
-   brands, product_titles, product_types, flavors, weights, customers), después products,
-   product_variants, sales, sale_items, sale_payments, orders, etc. Usar
-   `\COPY tabla FROM 'tabla.csv' WITH CSV HEADER`.
-4. Verificar conteos por tabla contra el día del backup y loguear en el sistema con un usuario admin.
+1. Descargar `bonuslife.dump` y `counts.tsv` de la carpeta del día desde la web de B2 (con la cuenta de bonus.life).
+2. Crear una base **vacía** (el script se niega a restaurar encima de una base con tablas).
+3. `RESTORE_URL=<url de la base vacía> bash scripts/verify-restore.sh <carpeta>`: crea el esquema `extensions`
+   (`unaccent`, `pg_trgm`) y los roles que nombra el dump, restaura y compara las filas de cada tabla.
+4. Fijar las contraseñas de los roles con `scripts/db/role-login.sh` (repo de la app), apuntar la app a la base nueva y
+   entrar al sistema con un usuario admin.

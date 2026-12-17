@@ -1,0 +1,76 @@
+name: Backup diario de bonus.life
+
+on:
+  schedule:
+    - cron: '30 3 * * *'  # 03:30 UTC = 00:30 Argentina, después del keep-alive
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      restore:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: restore
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Instalar el cliente de Postgres 17 y boto3
+        run: |
+          sudo apt-get install -y -qq postgresql-common > /dev/null
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null
+          sudo apt-get install -y -qq postgresql-client-17 > /dev/null
+          pip install boto3 --quiet
+          pg_dump --version
+
+      - name: Exportar la base (una sola foto, sin datos en el log)
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: bash scripts/export.sh backups
+
+      - name: Subir a Backblaze B2 (bucket privado, carpeta por fecha)
+        env:
+          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+          B2_APP_KEY: ${{ secrets.B2_APP_KEY }}
+          B2_ENDPOINT: ${{ secrets.B2_ENDPOINT }}
+          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          python3 << 'PY'
+          import os, boto3
+          from datetime import datetime, timezone
+
+          s3 = boto3.client(
+              's3',
+              endpoint_url=f"https://{os.environ['B2_ENDPOINT']}",
+              aws_access_key_id=os.environ['B2_KEY_ID'],
+              aws_secret_access_key=os.environ['B2_APP_KEY'],
+              region_name='us-east-1',
+          )
+          bucket = os.environ['B2_BUCKET_NAME']
+          prefix = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+          files = sorted(os.listdir('backups'))
+          for filename in files:
+              key = f'{prefix}/{filename}'
+              s3.upload_file(f'backups/{filename}', bucket, key)
+              if s3.head_object(Bucket=bucket, Key=key)['ContentLength'] != os.path.getsize(f'backups/{filename}'):
+                  raise SystemExit(f'{key} no quedó completo en el bucket')
+          print(f'Backup {prefix}: {len(files)} archivos subidos y visibles en el bucket')
+          PY
+
+      - name: Probar la restauración en un Postgres 17 vacío
+        env:
+          RESTORE_URL: postgres://postgres:restore@localhost:5432/postgres
+        run: bash scripts/verify-restore.sh backups
