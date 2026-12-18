@@ -1,0 +1,31 @@
+name: Vencimientos de pedidos
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: expire-orders
+  cancel-in-progress: false
+
+jobs:
+  expire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Vencer pedidos sin aviso (1 h) o sin confirmar (24 h)
+        env:
+          STAGING_URL: ${{ secrets.STAGING_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          curl -fsS --retry 3 --retry-all-errors --max-time 30 -X POST \
+            -H "Authorization: Bearer $CRON_SECRET" -H 'content-type: application/json' -d '{}' \
+            "$STAGING_URL/api/pedidos/vencimientos" | jq -e '.expired >= 0' > /dev/null || {
+            echo "::error::La app no confirmó los vencimientos."
+            exit 1
+          }
+          echo "Vencimientos corridos."
