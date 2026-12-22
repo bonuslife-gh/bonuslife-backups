@@ -5,14 +5,18 @@ set -euo pipefail
 
 DIR=${1:?uso: verify-restore.sh <carpeta> (base vacía en RESTORE_URL)}
 : "${RESTORE_URL:?falta RESTORE_URL}"
+# shellcheck source=pg-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/pg-env.sh"
+pg_env "$RESTORE_URL"
+unset RESTORE_URL
 
-TABLES=$(psql "$RESTORE_URL" -At -X -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
+TABLES=$(psql -At -X -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
 if [ "$TABLES" != "0" ]; then
   echo "RESTORE_URL tiene que ser una base vacía: no se restaura encima de datos." >&2
   exit 1
 fi
 
-psql "$RESTORE_URL" -v ON_ERROR_STOP=1 -q -X <<'SQL'
+psql -v ON_ERROR_STOP=1 -q -X <<'SQL'
 DROP SCHEMA IF EXISTS public;
 CREATE SCHEMA IF NOT EXISTS extensions;
 CREATE EXTENSION IF NOT EXISTS unaccent WITH SCHEMA extensions;
@@ -29,7 +33,7 @@ END
 $$;
 SQL
 
-if ! pg_restore --dbname="$RESTORE_URL" --no-owner --no-privileges --exit-on-error "$DIR/bonuslife.dump" 2>/dev/null; then
+if ! pg_restore --dbname="$PGDATABASE" --no-owner --no-privileges --exit-on-error "$DIR/bonuslife.dump" 2>/dev/null; then
   echo "pg_restore falló (el detalle no se muestra: puede contener datos)." >&2
   exit 1
 fi
@@ -38,7 +42,7 @@ DIFFERENT=()
 TOTAL=0
 while IFS=$'\t' read -r TABLE EXPECTED; do
   TOTAL=$((TOTAL + 1))
-  ACTUAL=$(echo 'SELECT count(*) FROM public.:"t";' | psql "$RESTORE_URL" -At -X -v t="$TABLE" 2>/dev/null || echo x)
+  ACTUAL=$(echo 'SELECT count(*) FROM public.:"t";' | psql -At -X -v t="$TABLE" 2>/dev/null || echo x)
   [ "$ACTUAL" = "$EXPECTED" ] || DIFFERENT+=("$TABLE")
 done < "$DIR/counts.tsv"
 

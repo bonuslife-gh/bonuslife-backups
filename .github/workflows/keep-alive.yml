@@ -24,7 +24,8 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.STAGING_KEEPALIVE_URL }}
         run: |
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qtA \
+          . scripts/pg-env.sh
+          pg_env "$DATABASE_URL" && psql -v ON_ERROR_STOP=1 -qtA \
             -c 'INSERT INTO heartbeats DEFAULT VALUES' \
             -c "DELETE FROM heartbeats WHERE beat_at < now() - interval '30 days'" > /dev/null || {
             echo "::error::Staging no respondió: si está pausado, restaurarlo desde Supabase y revisar el keep-alive."

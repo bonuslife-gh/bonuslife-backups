@@ -22,7 +22,9 @@ puede disparar a mano:
 3. Deja un commit de latido (`latido.txt`): GitHub desactiva los cron de un repo público tras 60 días sin commits.
 
 Secrets: `STAGING_URL` y `SALUD_TOKEN` (los mismos de la CI de la app) y `STAGING_KEEPALIVE_URL` = pooler en modo sesión (puerto 5432), usuario `bonuslife_keepalive.<ref>`,
-`?sslmode=require`. La contraseña vive en `.env.supabase` del dev (`BONUSLIFE_KEEPALIVE_PASSWORD_STAGING`).
+sin `sslmode`: [scripts/pg-env.sh](scripts/pg-env.sh) fuerza `verify-full` con la CA de Supabase
+([certs/supabase-ca.txt](certs/supabase-ca.txt), vence el 26/04/2031) y pasa la contraseña por variable de entorno, nunca como argumento.
+La contraseña vive en `.env.supabase` del dev (`BONUSLIFE_KEEPALIVE_PASSWORD_STAGING`).
 
 ## Backup diario (activo desde el 17/12/2026, P12-11)
 
@@ -32,7 +34,7 @@ con su test de integración contra `db-test`):
 
 1. [scripts/export.sh](scripts/export.sh) abre una transacción `REPEATABLE READ, READ ONLY`, exporta su foto (`pg_export_snapshot`) y
    desde esa misma foto saca `bonuslife.dump` (`pg_dump --format=custom`, para restaurar), `schema.sql`, un CSV por
-   tabla (para mirar en una planilla) y `counts.tsv` (filas por tabla).
+   tabla (para mirar en una planilla: un texto que empieza con `=`, `+`, `-`, `@`, tab o salto de línea lleva un apóstrofo adelante para que no se ejecute como fórmula; para restaurar se usa siempre el dump) y `counts.tsv` (filas por tabla).
 2. Sube todo a `B2_BUCKET_NAME/AAAA-MM-DD/` y comprueba que los archivos quedaron en el bucket.
 3. [scripts/verify-restore.sh](scripts/verify-restore.sh) restaura el dump en un Postgres 17 vacío del runner y compara las filas de cada tabla
    con `counts.tsv`. Si algo no coincide, el workflow falla y nombra sólo las tablas.
@@ -41,7 +43,7 @@ El log nunca muestra datos ni cantidades de filas: sólo cuántas tablas y cuán
 
 **Credencial**: `SUPABASE_DB_URL` usa el rol `bonuslife_backup` (sólo `SELECT`, `BYPASSRLS` porque las tablas tienen
 RLS sin políticas; migración `0016_rol_backup`), nunca la credencial de la app ni la del dueño del schema. Pooler en
-modo sesión (puerto 5432), usuario `bonuslife_backup.<ref>`, `?sslmode=require`. La contraseña vive en `.env.supabase`
+modo sesión (puerto 5432), usuario `bonuslife_backup.<ref>`, con la misma verificación de certificado. La contraseña vive en `.env.supabase`
 del dev (`BONUSLIFE_BACKUP_PASSWORD_STAGING`) y se fija con
 `ROLE_PASSWORD=… scripts/db/role-login.sh bonuslife_backup`. Al salir a producción (P17-2) sólo cambia la base de
 origen.
@@ -63,6 +65,15 @@ origen.
 
 Secrets del repo: `SUPABASE_DB_URL`, `B2_KEY_ID`, `B2_APP_KEY`, `B2_ENDPOINT` (`s3.<región>.backblazeb2.com`) y
 `B2_BUCKET_NAME`.
+
+## Vencimientos de pedidos (respaldo)
+
+`.github/workflows/expire-orders.yml` llama cada 5 min a `POST $STAGING_URL/api/pedidos/vencimientos` con
+`Authorization: Bearer $CRON_SECRET` (COM-14 de [compra-y-cobro](../../docs/compra-y-cobro/README.md)). Vive acá porque
+el repo es público y sus minutos de Actions no se cobran (en el privado serían ~8.600 min por mes). No toca la base
+directo ni imprime el secreto. Secrets: `STAGING_URL` (el mismo del keep-alive) y `CRON_SECRET`, igual al de Vercel.
+GitHub no garantiza la frecuencia (corre cada 2 a 9 h): el reloj principal es `pg_cron` en Supabase
+(`scripts/db/expiry-cron.sh` de la app) y este workflow queda de respaldo.
 
 ## Restaurar un backup
 
